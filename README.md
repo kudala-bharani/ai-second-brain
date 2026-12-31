@@ -1,54 +1,69 @@
 # AI Second Brain
 
-A personal notebook you can talk to. Save notes and details you want to remember, ask questions in your own words, and open the notes that support an answer. Chat can also update a saved detail and link you to the changed note.
+**A personal notebook you can edit through chat.** Ask a question, open the note behind the answer and correct an outdated detail without leaving the conversation.
 
-[Live demo](https://ai-second-brain-beige.vercel.app/) · [Try a chat update](#try-a-chat-update) · [Run locally](#run-locally)
+[**Open the live app**](https://ai-second-brain-beige.vercel.app/) · [Try a chat update](#try-a-chat-update) · [How it works](#how-it-works) · [Run locally](#run-locally)
 
-## Features
+![Asking a question in chat and inspecting the notebook entry behind the answer](docs/preview.webp)
 
-| Feature | What you can do |
-| --- | --- |
-| **Notebook** | Add, edit, and delete notes with optional titles and comma-separated tags. Search by title or content, or filter by tag. |
-| **Workspace** | Chat and browse memories side by side on desktop. Open **Add memory** beside the chat, or jump to **Memories** on a phone. |
-| **Ask and verify** | Search your notes in plain language. Copy an answer, expand a citation to see its excerpt, and open the original note. |
-| **Remember from chat** | Ask chat to save a fact, or enable **Auto-save facts** to let it capture supported details you share. Explicit save and update requests still work with auto-save off. |
-| **Correct a saved detail** | Update a matching note in place. For supported contact updates, chat can ask for a missing replacement and accept just that value in the next reply. Confirm the change through **Memory updated** and **Open memory**. |
-| **History** | Reopen recent saved answers and their citations. **Ask again** runs in read-only mode. **New chat** starts a fresh conversation using the same notebook. |
-
-Accounts use Supabase email and password sign-in. Notes and the latest 10 answers shown in **History** belong to the signed-in account. History stores individual answers and their evidence. The active chat thread lives in the browser.
+[View the expanded source note](docs/screenshot.webp) · [Read the build notes](https://bharani-kudala.me/projects/ai-second-brain/)
 
 ## Try a chat update
 
-1. Select **Add memory** and save a note containing `Phone: 202-555-0101`.
-2. Ask `What is my phone number?` and open the cited note.
-3. Send `Change my phone number`. When chat asks for the new number, reply `202-555-0102` in the same chat.
-4. Select **Open memory** in the **Memory updated** confirmation. Start a **New chat** and ask for the number again to check that the updated value persists.
+Sign in with email and password. In a fresh notebook, choose **Add memory** and save this sample as one note.
+
+```text
+Contact details
+Phone: 202-555-0164.
+Call after 5 pm.
+```
+
+| Send in chat | What to check |
+| --- | --- |
+| `What is my phone number?` | Expand the citation and open the note containing `202-555-0164`. |
+| `Change my phone number` | Chat asks for the replacement. The note still has the original number. |
+| `202-555-0102` | Select **Open memory** under **Memory updated**. The number changed and “Call after 5 pm.” is intact. |
+
+Start a **New chat** and ask for the number again. You should get `202-555-0102` from the saved note. This example also works with **Auto-save facts** off. Turn it on to let chat save supported facts you share without an explicit request.
+
+You can also edit or delete notes directly, search titles and text, and filter by tag. **History** shows the latest ten saved answers and their sources. **Ask again** runs a read-only query, so replaying an old update leaves your notebook alone.
 
 ## How it works
 
+A [Next.js route](src/app/api/query/route.ts) authenticates the request with Supabase. The [chat handler](src/lib/chat-turn.ts) can process a correction and a separate question in one message.
+
 ```mermaid
 flowchart TD
-    Message["Chat message"] --> Intent["Identify a question, save request, or edit"]
-    Intent -->|Question| Search["Look up a contact or retrieve relevant notes"]
-    Search -->|Relevant notes| Evidence["Validate excerpts against their sources"]
-    Search -->|Exact contact value| Reply
-    Intent -->|Save or edit| Write["Apply and verify the database change"]
-    Evidence --> Reply["Return citations or a memory receipt"]
+    Chat["Signed-in chat"] --> Route["Next.js chat handler"]
+    Route -->|Question| Search["Vector or keyword search"]
+    Search --> Evidence["Verify excerpts"]
+    Route -->|Phone or email| Contact["Look up a labeled value"]
+    Route -->|Save or edit| Write["Verify database write"]
+    Evidence --> Reply["Cited answer or edit confirmation"]
+    Contact --> Reply
     Write --> Reply
-    Reply --> History["Save the answer and sources to account history"]
+    Reply --> History["Supabase history"]
 ```
 
-- **Retrieval** uses local ONNX inference to create 384-dimensional BGE embeddings and pgvector cosine similarity to find relevant notes. Keyword search can find notes when vector retrieval is unavailable or a note has no embedding.
-- **Answers** use OpenRouter to select relevant excerpts. The server checks that cited excerpts occur in the referenced notes. It can show matching note previews if the model is unavailable, and supported labeled phone and email lookups work without OpenRouter.
-- **Writes** change the matched database row. A pending contact correction keeps a snapshot of its target note. If the note changes before the reply arrives, the edit is rejected so a newer value is preserved. A combined message can update a note and ask a separate question.
+### Can I trust the quotation?
 
-The app uses Next.js 14, React 18, TypeScript, and Tailwind CSS. Supabase provides Auth, PostgreSQL, and pgvector. ONNX Runtime runs the [bundled BGE model](src/models/bge-small-en-v1.5), OpenRouter provides model inference, and Vercel hosts the app.
+[The retrieval code](src/lib/notebook-answer.ts) asks an OpenRouter model to select exact excerpts. The server checks each quote against the cited title or text. That verifies the wording. You can open the source to judge whether it answers your question. If the model is unavailable or returns an invalid quote, the app shows matching note previews. Supported phone and email lookups can skip the model entirely.
 
-Supabase row-level security scopes `memories` and `query_history` to the signed-in user. The app computes embeddings on the server. Model-backed requests may send the question and relevant note excerpts to OpenRouter. Keep the OpenRouter key server-side.
+[ONNX Runtime](src/lib/embeddings.ts) runs the [bundled BGE model](src/models/bge-small-en-v1.5) on the server. It encodes up to 512 tokens per note as a single 384-dimensional vector for pgvector cosine search. Short notes work best. Keyword search can still find notes saved without an embedding during an outage.
+
+### What if the note changes while chat waits?
+
+A [pending contact correction](src/lib/chat-memory.ts) keeps a copy of the original note in account history. When the new value arrives, the [database update](src/lib/memory-store.ts) requires the same owner, note ID, title and text. If you edited the text in another tab, the stale reply cannot overwrite it. A simultaneous tag edit survives because chat leaves tags alone. The app shows **Memory updated** only after the database returns the changed row.
+
+### Where does my data go?
+
+Supabase stores notes, questions, answers and copies of cited sources. [Row-level security](supabase/schema.sql) scopes notes and history to the signed-in account. The active conversation lives in the browser. Model-backed requests may send your message, previous question, note titles and relevant excerpts to OpenRouter.
+
+The web interface uses Next.js 14, React 18, TypeScript and Tailwind CSS. Vercel hosts the live app.
 
 ## Run locally
 
-Use Node.js 24, npm, a Supabase project, and an OpenRouter key for model-backed features.
+Use Node.js 24, npm and a Supabase project. Add an OpenRouter key to enable model-backed answers and intent detection.
 
 ### 1. Install dependencies
 
@@ -63,7 +78,7 @@ cp .env.local.example .env.local
 
 In a fresh project's SQL Editor, run [`supabase/schema.sql`](supabase/schema.sql) once. It creates the notes, history, ownership policies, and vector search function. [`migration_feature_upgrade.sql`](supabase/migration_feature_upgrade.sql) is for older databases that lack those features.
 
-Give authenticated sessions the table access that the app needs for the Data API. The schema's row-level security policies continue to enforce ownership. [Supabase Data API grants](https://supabase.com/changelog/45329-breaking-change-tables-not-exposed-to-data-and-graphql-api-automatically)
+Give authenticated sessions the table access that the app needs for the Data API. Keep the ownership policies in place. See [Supabase Data API grants](https://supabase.com/changelog/45329-breaking-change-tables-not-exposed-to-data-and-graphql-api-automatically) for background.
 
 ```sql
 grant select, insert, update, delete on table public.memories to authenticated;
@@ -74,13 +89,13 @@ If email confirmation is enabled, add `http://localhost:3000/auth/callback` to t
 
 ### 3. Configure the app
 
-Set these values in `.env.local`. [Example environment file](.env.local.example)
+Replace the placeholders from [the example file](.env.local.example) in `.env.local`. Keep the OpenRouter key on the server.
 
 | Variable | Value |
 | --- | --- |
 | `NEXT_PUBLIC_SUPABASE_URL` | Your Supabase project URL |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | The project's public API key, either publishable or legacy anon |
-| `OPENROUTER_API_KEY` | Your [OpenRouter key](https://openrouter.ai/keys) |
+| `OPENROUTER_API_KEY` | Your [OpenRouter key](https://openrouter.ai/keys) for model-backed features |
 | `OPENROUTER_MODELS` | Optional comma-separated model IDs that support structured output. Defaults to `openrouter/free`. |
 | `NEXT_PUBLIC_APP_URL` | Optional app origin used for OpenRouter request attribution. Defaults to `http://localhost:3000`. |
 
@@ -94,11 +109,18 @@ Open [http://localhost:3000](http://localhost:3000). For Vercel, set the same en
 
 ## Tests
 
-`npm test` runs the chat regression suite with synthetic notebook records and mocked database, embedding, and model calls. It covers follow-up corrections, retries, stale notes, read-only history, provider outages, and false write confirmations.
+After `npm ci`, run the [chat regression suite](tests/chat-memory.test.cjs) without a live account or API key.
 
-`npm run build` creates a production build. After starting the app, `GET /api/test-embedding` checks that the local model loads.
+```sh
+npm test
+```
 
-## API routes
+The suite uses synthetic notes and mocks the database, embeddings and model calls. It checks the phone correction above, retries, simultaneous edits, read-only history, provider outages and false save confirmations.
+
+Run `npm run build` for a production build. With the app running, [check the embedding endpoint](http://localhost:3000/api/test-embedding). A successful response includes `"ok": true` and `"dimensions": 384`.
+
+<details>
+<summary><strong>API routes</strong></summary>
 
 | Route | Purpose |
 | --- | --- |
@@ -110,6 +132,8 @@ Open [http://localhost:3000](http://localhost:3000). For Vercel, set the same en
 | `GET /api/query-history` | Retrieve recent saved answers |
 | `GET /api/test-embedding` | Check local embedding health |
 
+</details>
+
 ## License
 
-MIT
+MIT. The bundled [BGE model](src/models/bge-small-en-v1.5/LICENSE.txt), [Geist](src/app/fonts/Geist-OFL.txt) and [Newsreader](src/app/fonts/Newsreader-OFL.txt) include their own licenses.
